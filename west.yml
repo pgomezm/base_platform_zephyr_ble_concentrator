@@ -86,5 +86,10 @@ manifest:
           # CBOR codec, pulled in by several Zephyr subsystems.
           - zcbor
 
+          # MCUboot, the second-stage bootloader. Not built directly by
+          # anything in this workspace: sysbuild pulls it in on its own when
+          # a target sets SB_CONFIG_BOOTLOADER_MCUBOOT=y.
+          - mcuboot
+
   self:
     path: manifest
