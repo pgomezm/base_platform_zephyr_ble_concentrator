@@ -55,10 +55,34 @@ config APP_LINK_TCP
 	select NET_SOCKETS
 	select NET_MGMT
 	select NET_MGMT_EVENT
+	# OTA (stage 1: the concentrator updating itself over this same TCP
+	# uplink, see docs/MCUBOOT_AND_OTA.md section 5). FLASH is not on by
+	# default in this app - only APP_LINK_LORA selects it today, for its
+	# own NVS/DevNonce use - so the image-manager chain needs its own
+	# dependencies named explicitly rather than assuming they are already
+	# satisfied.
+	#
+	# FLASH_MAP is the one genuinely new dependency this backend brings in:
+	# nothing else in this app used the flash-map abstraction before OTA.
+	#
+	# IMG_MANAGER is a plain menuconfig, so selecting it here works the same
+	# way APP_LINK_LORA already selects FLASH/NVS/SETTINGS above. Its nested
+	# "Image manager" choice defaults to MCUBOOT_IMG_MANAGER already, so it
+	# does not need selecting on its own; it activates once IMG_MANAGER and
+	# FLASH_MAP are both true, which is what this select list guarantees.
+	select FLASH
+	select FLASH_MAP
+	select STREAM_FLASH
+	select IMG_MANAGER
 	help
 	  Uplinks go out over a TCP connection to a fixed server. The network
 	  interface comes from the board: an integrated MAC on a Nucleo, or an
 	  SPI Ethernet controller such as a W5500 on a board without one.
+
+	  Also brings in MCUboot's image manager (IMG_MANAGER), so the app can
+	  write a received firmware image into the secondary slot and hand off
+	  to MCUboot. See docs/MCUBOOT_AND_OTA.md for the design; no code uses
+	  this yet, only the Kconfig chain is wired up.
 
 config APP_LINK_WIFI
 	bool "Wi-Fi"

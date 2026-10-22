@@ -344,3 +344,132 @@ confirmed, look in the Zephyr tree (`zephyr/boards/`, `zephyr/samples/`)
 for a real board that already has this pattern working as a reference,
 instead of building it from scratch blind.
 
+---
+
+## 5. TCP OTA design — scope and Phase 0 decisions (concentrator self-update)
+
+This section records design decisions taken before writing any OTA code,
+scoped explicitly to **stage 1: the concentrator updating itself** over its
+existing TCP uplink. Updating end-point sensors (BG22) is a separate,
+deferred stage — see section 6.
+
+### 5.1 Verified facts this design rests on
+
+- `CONFIG_APP_LINK_TCP` already selects `NETWORKING`, `NET_IPV4`, `NET_TCP`,
+  `NET_SOCKETS`, `NET_MGMT`, `NET_MGMT_EVENT` (`Kconfig`, "Uplink transport"
+  choice). No networking Kconfig gap for stage 1.
+- `src/hal/link/socket/socket_link.cpp` (shared by the TCP and Wi-Fi
+  backends) is uplink-only: it has `zsock_socket`/`zsock_connect`/`zsock_send`
+  but no read path. `src/hal/link/link.md`, "Two things the socket backends
+  do not do yet", documents this as a deliberate, accepted gap: "No
+  downlink. `register_downlink_callback()` stores the callback and nothing
+  delivers to it... what a downlink means over a stream with no framing is
+  undecided."
+- The LoRa backend (`src/hal/link/lora/link_lora.cpp`), by contrast, has a
+  fully wired downlink already: `lorawan_register_downlink_callback` feeds a
+  real callback that populates `port`, `rssi`, `snr` and data into the
+  `Downlink` struct (`link.hpp`). Nothing in `src/svc/` or `src/main.cpp`
+  currently calls `register_downlink_callback()`, so this path exists but is
+  unused today. Not relevant to TCP OTA directly, but it means the `Downlink`
+  abstraction (distinguishing message kinds by `port`) already exists as a
+  pattern in this codebase and TCP OTA does not need to invent a new one from
+  nothing conceptually — it needs its own transport-level implementation,
+  since sockets have no equivalent of MCUmgr/LoRaWAN framing.
+- `zephyr/subsys/dfu/Kconfig`: `IMG_MANAGER` (depends on `STREAM_FLASH`) →
+  `MCUBOOT_IMG_MANAGER` (depends on `FLASH_MAP`) is the real Kconfig chain,
+  currently disabled.
+- `zephyr/include/zephyr/dfu/flash_img.h` and `.../dfu/mcuboot.h` provide the
+  real, existing APIs: `flash_img_init`/`flash_img_buffered_write` for
+  streaming a received image into `slot1`, and
+  `boot_request_upgrade()`/`boot_write_img_confirmed()` for marking/
+  confirming the swap. No custom flash-writing code is needed.
+- `CONFIG_HEAP_MEM_POOL_SIZE=0` (this repo's static-memory rule) does not
+  conflict with any of the above: `MCUMGR_GRP_IMG_USE_HEAP_FOR_FLASH_IMG_CONTEXT`
+  only applies `if HEAP_MEM_POOL_SIZE > 0`, so the flash image write context
+  uses a static variable here, not heap.
+
+### 5.2 Decisions
+
+**Downlink transport: a dedicated TCP connection for OTA, separate from the
+existing telemetry uplink socket.** Not reusing/adding framing to the
+existing `SocketLink` stream, to avoid touching code that is already proven
+in production for a feature that doesn't exist yet, and because the existing
+design treats `hal::link` as intentionally send-only.
+
+**Confirm-boot policy: local self-test, not remote confirmation.** The app
+calls `boot_write_img_confirmed()` itself once it verifies its own health
+(services started, uplink connected, no early panics) rather than waiting
+for a server round-trip. A remote-confirmation design would revert a
+perfectly good firmware whenever the server or network is briefly
+unreachable right after reboot — the wrong failure mode for an unattended
+gym device. The exact self-test criteria are a Phase 3 detail, not decided
+here.
+
+**Initiation: device-initiated pull (polling), not server push.** The
+device already knows how to open outbound connections; it does not listen
+on any port today, and starting to do so would need to work through
+whatever NAT/firewall exists on a given gym's network, which 5kIoT does not
+control. Poll frequency and server infrastructure are open business
+questions (not yet decided — see section 5.3).
+
+**Separation of concerns in the receive path (added after considering stage
+2 — see section 6): the "receive bytes reliably over TCP" logic should not
+be hard-wired to "write straight into this device's own `slot1`".** Keeping
+those two responsibilities separate (a generic reliable-receive primitive,
+and a pluggable destination for the bytes) costs little now and avoids a
+rewrite when stage 2 needs the same receive primitive to feed a different
+destination (see 6.2).
+
+### 5.3 Open questions — business decisions, not yet closed
+
+1. Does OTA download run concurrently with normal telemetry uplink, or in
+   an exclusive window (uplink paused during the download)? Affects RAM
+   budget and needs the two sockets' interaction tested either way.
+2. Polling frequency — trades off data usage on the gym's network against
+   how quickly a fix can reach devices in the field.
+3. Server-side infrastructure: does the manifest/binary get served from the
+   same backend that receives telemetry today, or a separate service? Out of
+   this document's scope either way, but it's a dependency for stage 1.
+
+---
+
+## 6. Deferred — stage 2: relaying end-point (BG22) firmware over BLE
+
+**Not in scope for the current work. Recorded here so stage 1 isn't designed
+in a way that has to be undone later.**
+
+### 6.1 The idea
+
+Beyond updating the concentrator itself, the concentrator could also receive
+a BG22 sensor's firmware image over the same TCP path, hold it temporarily,
+and push it onward to the physical sensor(s) over BLE — a two-hop relay:
+remote server → TCP → concentrator → BLE → BG22.
+
+### 6.2 Why this isn't free to bolt on later, and what stage 1 should not
+assume
+
+- A BG22 image received for relay is **not** something that goes into the
+  concentrator's own `slot0`/`slot1` — those are exclusive to the
+  concentrator's own MCUboot swap. It needs its own staging area. This is
+  the separation-of-concerns point in section 5.2: if stage 1 wires the TCP
+  receive path directly to `flash_img_buffered_write()` into the
+  concentrator's own slot with no seam in between, stage 2 has to rip that
+  apart.
+- This is a concrete, not hypothetical, driver for the external-flash
+  question already raised in section 4: the concentrator's `slot0` is at
+  29.13% today (this session's real build number) with just its own app —
+  there is no verified evidence it has room to also stage a second device's
+  complete firmware image internally. External SPI/QSPI flash for staging
+  is now a plausible real requirement for stage 2, not just future-proofing
+  for the concentrator's own growth.
+- The BG22 does not use MCUboot at all — Silicon Labs' Gecko Bootloader is a
+  different bootloader with its own DFU/OTA-over-BLE mechanism and its own
+  signing scheme. None of this has been verified against the BG22 firmware
+  repo in this session. Treat "update the BG22 over BLE" as a separate
+  research task against that repo, not an extension of anything in this
+  document.
+- None of this blocks stage 1. It only means: when building the stage 1 TCP
+  receive path, keep the "receive image bytes" code separate from the
+  "write to MCUboot slot1" code, even though today they're used back to
+  back.
+
