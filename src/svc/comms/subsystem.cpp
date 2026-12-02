@@ -95,10 +95,9 @@ bool s_boot_uplink_sent = false;
 /// having been silent for its whole uptime. That is true, and it is what makes
 /// the first heartbeat happen on time rather than one interval late.
 ///
-/// The empty ADR probe deliberately does **not** update this: it carries no
-/// application payload, so the far end learns nothing from it. At a data rate
-/// where only the probe fits, the device is silent to the application no matter
-/// what, and pretending otherwise would hide exactly the fault worth seeing.
+/// A dispatch skipped because the link could not make room for a header does
+/// **not** update this: nothing reached the far end, and pretending otherwise
+/// would hide exactly the fault worth seeing.
 uint32_t s_last_uplink_uptime_s = 0U;
 
 /// Working copy of the device table, filled by snapshot() at dispatch time.
@@ -268,49 +267,6 @@ void send_heartbeat_if_due()
     }
 }
 
-/// Send a frame with no application payload, so the network has something to
-/// measure.
-///
-/// The data rate a LoRaWAN network assigns is derived from the uplinks it
-/// receives. When the rate is too low to carry even a header, declining to
-/// transmit is not a wait, it is a **deadlock**: nothing goes out, so the
-/// network measures nothing, so the rate never rises, so nothing goes out. This
-/// function used to be a `return` and a log line, under a comment claiming the
-/// next cycle might negotiate a better rate. It could not. Negotiating requires
-/// transmitting.
-///
-/// An empty frame is what a LoRaWAN device sends for exactly this purpose. It
-/// is the only thing that fits in the 11 bytes US915 DR0 allows, given a 12
-/// byte header, and it costs one small transmission per cycle.
-///
-/// It is also the instrument. The gateway reports RSSI and SNR for this frame,
-/// which is how "the antenna is bad" is told apart from "the configuration is
-/// wrong" - two faults that look identical from the device, where both produce
-/// silence.
-///
-/// @param rate_ceiling the most this data rate could carry, for the log
-void send_adr_probe(uint8_t rate_ceiling)
-{
-    // Zero length, but a real buffer: a transport is entitled to dereference
-    // the pointer it is handed without checking the count first.
-    const hal::link::LinkError result =
-        hal::link::LinkFactory::get_instance().send(s_fragment_buffer, 0U);
-
-    if (result != hal::link::LinkError::NO_ERROR)
-    {
-        LOG_ERROR("data rate allows %u bytes, too few for a %u byte header, and the empty probe "
-                  "failed to send",
-                  rate_ceiling,
-                  static_cast<unsigned>(sizeof(UplinkHeader)));
-        return;
-    }
-
-    LOG_WARNING("data rate allows %u bytes, too few for a %u byte header: sent an empty uplink so "
-                "the network can raise it",
-                rate_ceiling,
-                static_cast<unsigned>(sizeof(UplinkHeader)));
-}
-
 /// Build and send the uplink for this dispatch cycle.
 void dispatch()
 {
@@ -320,16 +276,26 @@ void dispatch()
         return;
     }
 
+    // The smallest uplink worth sending is a header and one record. Not even
+    // the header fits at US915 DR0 (11 bytes against 12), and the network can
+    // put the node there at any time, so the link is asked to make room first:
+    // the LoRa backend raises the data rate to its floor, the others have
+    // nothing to do.
+    hal::link::LinkFactory::get_instance().ensure_capacity(
+        static_cast<uint8_t>(sizeof(UplinkHeader) + sizeof(EndpointRecord)));
+
     // What this data rate allows at best, with nothing else competing for the
-    // packet. Not even the header fits at US915 DR0: 11 bytes against a 12 byte
-    // header, and nothing this firmware could say fits there - a BLE address
-    // alone is 6 of those 11. So the only useful thing to transmit is nothing,
-    // and transmitting nothing is what lets the network raise the rate.
+    // packet.
     const uint8_t rate_ceiling = hal::link::LinkFactory::get_instance().get_max_payload_size();
 
     if (rate_ceiling <= sizeof(UplinkHeader))
     {
-        send_adr_probe(rate_ceiling);
+        // The link could not make room. Send nothing rather than a frame
+        // without its payload: every reading stays pending in the table and
+        // goes out on the first cycle that has room for it.
+        LOG_ERROR("dispatch skipped: data rate allows %u bytes, too few for a %u byte header",
+                  rate_ceiling,
+                  static_cast<unsigned>(sizeof(UplinkHeader)));
         return;
     }
 
@@ -359,11 +325,12 @@ void dispatch()
 
     if (records_per_fragment == 0U)
     {
-        // The header fits, a record does not. Send the header alone rather than
-        // nothing: it carries the dropped-report and eviction counters, it
-        // feeds the same rate negotiation the empty probe above does, and the
-        // HEARTBEAT flag tells the far end this was a cycle with data it could
-        // not fit rather than a quiet one.
+        // The header fits, a record does not. On LoRaWAN that is MAC traffic
+        // squeezing this one packet, since ensure_capacity() above made room
+        // for a record. Send the header alone rather than nothing: it carries
+        // the dropped-report and eviction counters, and the HEARTBEAT flag
+        // tells the far end this was a cycle with data it could not fit
+        // rather than a quiet one.
         ++s_sequence;
 
         LOG_WARNING("%u bytes available: room for a %u byte header but not a %u byte record",
