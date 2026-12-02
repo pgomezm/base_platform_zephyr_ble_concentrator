@@ -57,27 +57,35 @@ records_per_fragment = (max_payload - sizeof(UplinkHeader)) / sizeof(EndpointRec
 Every fragment of one cycle carries the same sequence number and its own index, so the far end can
 tell a multi-fragment cycle from several single-fragment ones.
 
-**The zero case is a probe, not a wait.** At US915 DR0 the payload is 11 bytes, against a 12 byte
+**The zero case is a floor, not a probe.** At US915 DR0 the payload is 11 bytes, against a 12 byte
 header — nothing this firmware could say fits there, since a BLE address alone is 6 of those 11.
 
-The obvious response is to skip the cycle and wait for a better rate. That is what this service did,
-and it is a **deadlock**: the rate a network assigns comes from the uplinks it receives, so a device
-that transmits nothing is measured as nothing and is never raised. It would sit at DR0 for ever, and
-it would do so with a perfect antenna.
+Skipping the cycle and waiting for a better rate is a **deadlock**: the rate a network assigns comes
+from the uplinks it receives, so a device that transmits nothing is never raised. An earlier version
+broke it by sending an empty frame. The network did raise the rate after a few of those, but each
+one reached the platform with no payload, and the first status after a boot waited behind them.
 
-So the cycle transmits an empty frame instead — no application payload, which is the one thing that
-fits in 11 bytes and is exactly what LoRaWAN provides it for. Two or three of those and the network
-has enough to raise the rate.
+So every dispatch first calls `hal::link`'s `ensure_capacity()` with the smallest uplink worth
+sending, a header and one record (38 bytes). The LoRa backend reads the ceiling from the MAC and,
+when it is short or the rate is below `APP_LINK_LORA_MIN_DATARATE` (default DR1), raises the rate
+to that floor and logs it. TCP and Wi-Fi have nothing to do. If the backend still cannot make room,
+the cycle sends **nothing** and logs an error. No uplink ever leaves without its payload. The same
+floor applies after a join (`APP_LINK_LORA_INITIAL_DATARATE`, never below it), because US915
+overwrites the data rate during the join.
 
-There is a second case between the two: the header fits but a record does not. That cycle sends the
-header alone, flagged `HEARTBEAT`, which carries the counters and feeds the same negotiation.
+The floor is the firmware's half. The other half is a minimum of DR1 on the network server, so it
+never asks for DR0; that is network-server configuration, outside this repository.
+
+There is a second case between the two: the header fits but a record does not, which after the floor
+only happens when MAC traffic squeezes one packet. That cycle sends the header alone, flagged
+`HEARTBEAT`, which carries the counters.
 
 **One device is not a special case.** With a 12 byte header and 26 byte records, a single endpoint
 needs 38 bytes, which DR1 already provides:
 
 | data rate | payload | records |
 | --- | --- | --- |
-| DR0 | ~11 B | 0 — empty probe only |
+| DR0 | ~11 B | 0 — never sent at; the floor raises it first |
 | DR1 | ~53 B | 1 |
 | DR2 | ~125 B | 4 |
 | DR3 | ~242 B | 8 |

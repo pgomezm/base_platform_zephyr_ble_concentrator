@@ -280,11 +280,19 @@ receives, so a device that declines to transmit at DR0 is never measured and is 
 stays at DR0 for ever, and it would do so with a perfect antenna. "The next cycle may negotiate a
 better rate" was wrong because negotiating requires transmitting.
 
-A cycle that cannot fit a header now sends an **empty frame**: no application payload, the one
-thing that fits in 11 bytes, and what LoRaWAN provides it for. A cycle that can fit the header but
-not a record sends the header alone with the `HEARTBEAT` flag. Both feed the negotiation, and both
-give the gateway an RSSI and SNR to report — which is also the only way to tell a bad antenna from
-a bad configuration, two faults that look identical from the device because both produce silence.
+The second answer was an **empty frame** at DR0. It broke the deadlock, but the platform received
+uplinks with no payload, and the first status after a boot waited behind them (six empty uplinks on
+the bench, 2026-12-02).
+
+**The current answer is a floor.** Every dispatch asks `hal::link` to make room for a header and
+one record (`ensure_capacity()`, 38 bytes). The LoRa backend raises the data rate to
+`APP_LINK_LORA_MIN_DATARATE`, default DR1, when the MAC's ceiling is short or the rate is below it,
+and logs each time. After a join it starts at `APP_LINK_LORA_INITIAL_DATARATE`, never below the
+floor. If no room can be made, the cycle sends nothing. No uplink leaves without its payload, and
+the uplinks at DR1 still give the network something to measure. The stack still answers the
+`LinkADRReq`; the node only leaves the rate it was given. The network server's own minimum of DR1
+is the complement, so it never asks for DR0. A cycle that can fit the header but not a record, now
+only when MAC traffic squeezes one packet, sends the header alone with the `HEARTBEAT` flag.
 
 **Also resolved: how many packets one cycle may send.** The table above answers how *big* a packet
 may be, which is not the same as how *many* may leave at once. `hal::link` answers that separately
@@ -536,8 +544,8 @@ operation.
 
 4. Security beyond LoRaWAN's own AppSKey, and anything at all on the TCP side.
 
-5. Confirm the US915 payload table in §5 against the actual spec, and decide the DR0 floor
-   behaviour.
+5. Confirm the US915 payload table in §5 against the actual spec. (The DR0 behaviour is decided:
+   a DR1 floor, §5.)
 
 6. Confirm the record field list (temperature/humidity/battery/RSSI only, pressure and accel
    dropped) is what is actually needed downstream.

@@ -164,17 +164,20 @@ one that breaks first. Uplink RSSI is the instrument; in the same room it should
 be around −40 dBm, and −108 means something is wrong with the RF path
 regardless of whether the join eventually succeeds.
 
-**ADR at DR0 stops uplinks entirely, and that is not a bug.** A marginal link
-makes the network server drop the device to DR0, where US915 allows an 11-byte
-application payload. `UplinkHeader` is 12 bytes, so nothing fits and
-`svc::comms` logs:
+**A node sent to DR0 is raised back to DR1 before it reports.** A marginal link
+makes the network server drop the device to DR0, and ADR does the same on its
+own after a long run of uplinks with no downlink. US915 DR0 allows an 11-byte
+application payload, and `UplinkHeader` is 12 bytes, so nothing fits. The next
+dispatch raises the rate to `APP_LINK_LORA_MIN_DATARATE` (default DR1) and says
+so:
 
 ```
-<wrn> svc_comms: dispatch skipped: 11 byte payload cannot hold a 12 byte header plus a record
+<wrn> hal_link_lora: data rate DR0 allows 11 bytes, 38 needed: raised to DR1 (1 times since boot)
 ```
 
-It waits for the next cycle rather than fragmenting into packets the radio would
-refuse. The fix is the antenna, not the firmware.
+A count that keeps growing means the network keeps asking for DR0: set a
+minimum of DR1 on the network server, and look at the antenna. The floor keeps
+the data flowing; it does not fix the link.
 
 | DR | payload | records per fragment (12 B header, 26 B records) |
 | --- | --- | --- |
@@ -184,4 +187,5 @@ refuse. The fix is the antenna, not the firmware.
 | DR3 | 242 B | 8 |
 
 So a link good enough to join is not necessarily good enough to report. Confirm
-the data rate settles above DR0 before calling a unit commissioned.
+the data rate settles above DR0, with no `raised to DR1` lines, before calling a
+unit commissioned.
