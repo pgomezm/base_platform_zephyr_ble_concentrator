@@ -433,6 +433,53 @@ public:
         return config::LINK_LORA_MAX_UPLINKS_PER_DISPATCH;
     }
 
+    void ensure_capacity(uint8_t needed) override
+    {
+        if (!m_is_joined)
+        {
+            return;
+        }
+
+        force_dr0_if_test_due();
+
+        uint8_t next_size = 0U;
+        uint8_t rate_ceiling = 0U;
+
+        // Read from the MAC itself, not from the rate this file last recorded:
+        // whatever moved the rate, a LinkADRReq or ADR's own back-off, the
+        // ceiling is what decides whether the uplink fits.
+        lorawan_get_payload_sizes(&next_size, &rate_ceiling);
+
+        // The recorded rate is the second test, for a floor set above the
+        // lowest rate that fits: Zephyr reports every change ADR makes.
+        const unsigned lowered_to = static_cast<unsigned>(atomic_get(&s_current_datarate));
+
+        if ((rate_ceiling >= needed) && (lowered_to >= config::LINK_LORA_MIN_DATARATE))
+        {
+            return;
+        }
+
+        if (!set_datarate_keeping_adr(config::LINK_LORA_MIN_DATARATE))
+        {
+            LOG_ERROR("data rate DR%u allows %u bytes, %u needed, and raising it to DR%u failed",
+                      lowered_to,
+                      static_cast<unsigned>(rate_ceiling),
+                      static_cast<unsigned>(needed),
+                      static_cast<unsigned>(config::LINK_LORA_MIN_DATARATE));
+            return;
+        }
+
+        ++m_floor_raises;
+
+        LOG_WARNING(
+            "data rate DR%u allows %u bytes, %u needed: raised to DR%u (%u times since boot)",
+            lowered_to,
+            static_cast<unsigned>(rate_ceiling),
+            static_cast<unsigned>(needed),
+            static_cast<unsigned>(config::LINK_LORA_MIN_DATARATE),
+            static_cast<unsigned>(m_floor_raises));
+    }
+
 private:
     /// Put the MAC on the configured starting data rate, after a join.
     ///
@@ -446,29 +493,85 @@ private:
     ///
     /// The order is not stylistic: lorawan_set_datarate() refuses with -EINVAL
     /// while ADR is on.
-    static void apply_initial_datarate()
+    void apply_initial_datarate()
     {
-        lorawan_enable_adr(false);
+        m_join_uptime_ms = k_uptime_get();
+        m_test_dr0_forced = false;
 
-        const auto datarate =
-            static_cast<enum lorawan_datarate>(config::LINK_LORA_INITIAL_DATARATE);
+        // Never below the floor, whatever the two settings say.
+        const uint8_t datarate =
+            (config::LINK_LORA_INITIAL_DATARATE > config::LINK_LORA_MIN_DATARATE)
+                ? config::LINK_LORA_INITIAL_DATARATE
+                : config::LINK_LORA_MIN_DATARATE;
 
-        if (lorawan_set_datarate(datarate) == 0)
+        if (set_datarate_keeping_adr(datarate))
         {
-            // lorawan_set_datarate() does not report through the callback.
-            (void)atomic_set(&s_current_datarate, static_cast<atomic_val_t>(datarate));
             LOG_INFO("starting at DR%u", static_cast<unsigned>(datarate));
         }
         else
         {
-            // Not fatal: the session stays where the join left it, and ADR
-            // takes it from there.
+            // Not fatal: the session stays where the join left it, and the
+            // floor in ensure_capacity() catches it on the first dispatch.
             LOG_WARNING("could not set the starting data rate to DR%u; staying at DR%u",
                         static_cast<unsigned>(datarate),
                         static_cast<unsigned>(atomic_get(&s_current_datarate)));
         }
+    }
+
+    /// Put the MAC on a data rate and leave ADR on afterwards.
+    ///
+    /// The order is not stylistic: lorawan_set_datarate() refuses with -EINVAL
+    /// while ADR is on. ADR is switched back on whether or not the rate took,
+    /// so a failure here never leaves the node with ADR off.
+    ///
+    /// @param datarate The US915 data rate, 0 to 4
+    /// @return true if the MAC accepted it
+    static bool set_datarate_keeping_adr(uint8_t datarate)
+    {
+        lorawan_enable_adr(false);
+
+        const bool accepted =
+            (lorawan_set_datarate(static_cast<enum lorawan_datarate>(datarate)) == 0);
+
+        if (accepted)
+        {
+            // lorawan_set_datarate() does not report through the callback.
+            (void)atomic_set(&s_current_datarate, static_cast<atomic_val_t>(datarate));
+        }
 
         lorawan_enable_adr(true);
+
+        return accepted;
+    }
+
+    /// Bench test only: put the MAC on DR0 once, the configured time after a
+    /// join, as a LinkADRReq to DR0 would. See
+    /// CONFIG_APP_LINK_LORA_TEST_FORCE_DR0_AFTER_S.
+    void force_dr0_if_test_due()
+    {
+        if ((config::LINK_LORA_TEST_FORCE_DR0_AFTER_S == 0U) || m_test_dr0_forced)
+        {
+            return;
+        }
+
+        const int64_t since_join_ms = k_uptime_get() - m_join_uptime_ms;
+
+        if (since_join_ms < (static_cast<int64_t>(config::LINK_LORA_TEST_FORCE_DR0_AFTER_S) * 1000))
+        {
+            return;
+        }
+
+        m_test_dr0_forced = true;
+
+        if (set_datarate_keeping_adr(0U))
+        {
+            LOG_WARNING("TEST: forced DR0 %u s after the join",
+                        static_cast<unsigned>(config::LINK_LORA_TEST_FORCE_DR0_AFTER_S));
+        }
+        else
+        {
+            LOG_ERROR("TEST: could not force DR0");
+        }
     }
 
     /// Fill the DevEUI, either from the SoC or from Kconfig.
@@ -505,6 +608,16 @@ private:
 
     bool m_is_joined;
     bool m_is_downlink_registered = false;
+
+    /// Uptime at the last successful join, for the bench test hook.
+    int64_t m_join_uptime_ms = 0;
+
+    /// The bench test hook fires once per join.
+    bool m_test_dr0_forced = false;
+
+    /// Times the floor has had to raise the data rate since boot. Logged, so a
+    /// network that keeps asking for DR0 shows up as a growing number.
+    uint32_t m_floor_raises = 0U;
 };
 
 } // namespace

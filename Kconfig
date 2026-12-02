@@ -266,6 +266,35 @@ config APP_LINK_LORA_INITIAL_DATARATE
 	  ADR back-off gives up and steps down - which takes tens of uplinks.
 	  Do not raise this on a site you have not measured.
 
+config APP_LINK_LORA_MIN_DATARATE
+	int "Lowest US915 data rate an uplink is sent at, 1 to 4"
+	default 1
+	range 1 4
+	help
+	  The network can lower a node's data rate with LinkADRReq, and ADR
+	  lowers it on its own when no downlink arrives for a long time (64
+	  uplinks, then 32 more). Below DR1 the v1 header does not fit, and
+	  an uplink would have to go out with no payload. Instead, every
+	  dispatch that finds the rate below this floor raises it back here
+	  first, and logs that it did.
+
+	  The stack still answers the LinkADRReq; the node only leaves the
+	  rate it was given. The clean fix is a minimum of DR1 on the network
+	  server, so it never asks for DR0. This is the firmware's half.
+
+	  1 is the lowest rate that carries a record: 53 bytes, against 38
+	  for a header and one 26 byte record.
+
+config APP_LINK_LORA_TEST_FORCE_DR0_AFTER_S
+	int "Bench test only: put the MAC on DR0 this many seconds after a join"
+	default 0
+	help
+	  0 disables it, and it must stay 0 in anything shipped. Set it in a
+	  debug overlay to reproduce what a LinkADRReq to DR0 does, without a
+	  bad link or a change on the network server: once, this long after
+	  the join, the backend sets DR0 with ADR left on. The next dispatch
+	  then has to find it and raise it to APP_LINK_LORA_MIN_DATARATE.
+
 config APP_LINK_LORA_JOIN_EUI
 	string "JoinEUI / AppEUI, 16 hex characters"
 	default "0102030405060708"
