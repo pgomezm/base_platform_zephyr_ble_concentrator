@@ -22,10 +22,10 @@ from typing import List, Optional, Tuple
 # so "<" with no alignment is an exact mirror.
 
 _HEADER_FMT = "<IHBBBBBB"
-_RECORD_FMT = "<6sbHbBHhhhHI"
+_RECORD_FMT = "<6sbHbBHhhhHIB"
 
 HEADER_SIZE = struct.calcsize(_HEADER_FMT)   # 12
-RECORD_SIZE = struct.calcsize(_RECORD_FMT)   # 25
+RECORD_SIZE = struct.calcsize(_RECORD_FMT)   # 26
 
 FLAG_BOOT = 0x01
 FLAG_HEARTBEAT = 0x02
@@ -61,6 +61,9 @@ class Record:
     acc_z: int
     battery_mv: int
     endpoint_timestamp: int
+    #: The endpoint's status bits, relayed uninterpreted. Bit 0 is set when a
+    #: magnet arrived at the endpoint since its previous measurement.
+    status_flags: int
 
     @property
     def mac(self) -> str:
@@ -163,10 +166,7 @@ def parse_fragment(data: bytes) -> Fragment:
     records = []
     for i in range(header.record_count):
         start = HEADER_SIZE + i * RECORD_SIZE
-        addr, rssi, secs, temp, hum, pres, ax, ay, az, batt, ts = struct.unpack(
-            _RECORD_FMT, data[start : start + RECORD_SIZE]
-        )
-        records.append(Record(addr, rssi, secs, temp, hum, pres, ax, ay, az, batt, ts))
+        records.append(Record(*struct.unpack(_RECORD_FMT, data[start : start + RECORD_SIZE])))
 
     return Fragment(header=header, records=records, raw=data)
 

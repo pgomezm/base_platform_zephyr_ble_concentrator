@@ -81,9 +81,11 @@ string would silently mangle, stream reassembly across split packets, and the
 desync cases.
 
 The reason they exist: the agreement between the firmware and this decoder has
-already broken twice — once when the record grew from 13 to 25 bytes, once when
-a flags byte was added to the header. Both times the `static_assert` caught the
-firmware side. This is the other half.
+broken three times: when the record grew from 13 to 25 bytes, when a flags byte
+was added to the header, and when `status_flags` took the record to 26. The
+`static_assert` caught the firmware side each time. The third time the decoder
+went unnoticed until a bench stream desynchronised, because the tests only
+compared it with itself, so the sizes are now read out of `comms_protocol.hpp`.
 
 `conftest.py` adds `--host` and `--port` for tests that need a live device.
 Nothing uses them yet; they are there so a hardware test has somewhere to read
