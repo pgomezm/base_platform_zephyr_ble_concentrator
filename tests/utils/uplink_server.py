@@ -239,9 +239,11 @@ def main() -> int:
         server = open_server(args.host, args.port)
     except OSError as error:
         print(f"!! cannot bind {args.host}:{args.port}: {error}", file=sys.stderr)
-        print("!! is another uplink server (or Docker, or WSL) already on this port? "
-              "Close it, or pick another with --port and match "
-              "CONFIG_APP_LINK_WIFI_SERVER_PORT", file=sys.stderr)
+        print("!! something else already owns this port. On the bench, port 5000 is the "
+              "platform's gateway: do not stop it and do not move the concentrator off "
+              "it. This tool is for debugging only; run it on a free --port, with the "
+              "bench owner's agreement (see docs/COMMANDS.md, Uplink server).",
+              file=sys.stderr)
         if csv_file is not None:
             csv_file.close()
         return 1
