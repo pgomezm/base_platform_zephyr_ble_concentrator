@@ -198,10 +198,23 @@ past unobserved.
    python build_flash_tools\run_flash_tool.py --config wifi
    ```
 
-The order matters, and step 3 is where it bites. If the server is not listening when the
-concentrator comes up, the connect fails, and the state machine retries five times and stops in
-`HARD_ERROR` — terminal, both LEDs blinking, nothing gets it out except a reset. Starting the
-server afterwards does not revive it.
+The order still matters, but it no longer strands the board. If the association is refused or the
+server is not listening when the concentrator comes up, the join fails and the state machine sits
+in `SOFT_ERROR`, retrying after 30 s and doubling the wait each time. Starting the server late, or
+an access point that refuses the first association, costs a wait rather than a reset. A wait that
+has grown long is cut short by pressing reset.
+
+An access point commonly refuses the association for a minute or so after a quick reset, because
+it is still holding the previous one. `association refused, status -1` followed by a scan that
+finds the network at a good signal is that, not a wrong password: the retry gets through.
+
+`uplink_server.py` keeps one connection at a time. When the board resets, its new connection
+replaces the old one straight away (`-- superseded by a new connection`): a reset sends nothing,
+so the old one was already dead. A board that goes away and does not come back is noticed by
+keepalive, in about 20 s.
+
+Run **one** uplink server. Two on the same port were possible on Windows and shared the
+connections silently; the server now refuses to start when the port is already taken.
 
 The console in a fourth window if you want to watch the association and the dispatches:
 
