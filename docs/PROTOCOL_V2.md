@@ -13,7 +13,7 @@ default until the platform decodes v2.
 | --- | --- | --- |
 | On TCP the record size must be guessed, and one lost byte desynchronises the stream for good | no version, no framing | TCP frame prefix: magic, version, length (and CRC, see 5) |
 | Every BOOT uplink has the same id as the previous boot's | `sequence` is RAM, starts at 1 on every boot | boot counter persisted in flash, one write per boot |
-| Ids repeat after a wrap (65 536 cycles, about 45 days at a 1 min period, 23 days at the 30 s TCP default) | `sequence` is 16 bits | `sequence` is 32 bits: 4 000 years at 30 s |
+| Ids repeat after a wrap (65 536 cycles: about 45 days at the 60 s period `prj.conf` sets for every build today, 23 days at the 30 s Kconfig default for TCP) | `sequence` is 16 bits | `sequence` is 32 bits: 4 000 years at 30 s |
 | A status sent again looks new | nothing marks a repeat | `RESEND` flag, and the id stays the same on a resend |
 
 Records are unchanged: 26 bytes, as defined today.
@@ -26,7 +26,7 @@ All fields little-endian, packed, no padding.
 | --- | --- | --- | --- |
 | 0 | 4 | `concentrator_id` | `CONFIG_APP_CONCENTRATOR_ID`. Unchanged from v1. |
 | 4 | 4 | `boot_count` | **New.** Number of times this unit has booted with v2 firmware, 1 on the first. Persisted in flash, incremented once per boot, before the first uplink. |
-| 8 | 4 | `sequence` | **Widened from 16 bits.** Dispatch cycle within this boot, 1 for the first cycle. Increments once per cycle, never per fragment: every fragment of a cycle carries the same value. Heartbeats count as cycles; the empty ADR probe carries no header and does not. |
+| 8 | 4 | `sequence` | **Widened from 16 bits.** Dispatch cycle within this boot, 1 for the first cycle. Increments once per cycle, never per fragment: every fragment of a cycle carries the same value. Heartbeats count as cycles. A cycle skipped because the link could not make room sends nothing and does not. |
 | 12 | 1 | `fragment_index` | Zero-based index of this fragment within the cycle. |
 | 13 | 1 | `fragment_count` | Fragments sent in this cycle (at most `APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH` on LoRa). |
 | 14 | 1 | `record_count` | Records in this fragment. 0 with `HEARTBEAT`. |
@@ -63,11 +63,12 @@ c<concentrator_id>-b<boot_count>-s<sequence>-f<fragment_index>
 
 Unique for the life of the unit, provided that:
 
-1. **`concentrator_id` is unique per unit.** Today it is a build-time Kconfig
-   value whose default, `0x00000001`, every unit shares unless someone sets it
-   (see open question Q4). Until that is settled, the platform should qualify
-   the id with the transport identity it already has: the DevEUI on LoRaWAN,
-   the connection's address on TCP.
+1. **`concentrator_id` is unique per unit.** Today it is fixed per build
+   config by `run_build_tool.py`: `lora` is 2, `wifi` is 1, and `tcp` keeps
+   the Kconfig default, 1. That tells the two bench units apart, but two units
+   built from the same config share an id (see open question Q4). Until that
+   is settled, the platform should qualify the id with the transport identity
+   it already has: the DevEUI on LoRaWAN, the connection's address on TCP.
 2. **The flash is not fully erased.** A firmware update keeps the counter. A
    full chip erase (for example `west flash --erase`) restarts it at 1. The
    platform sees `boot_count` go backwards and should treat that as "counter
@@ -88,8 +89,11 @@ address plus `endpoint_timestamp`.
 ## 4. LoRaWAN
 
 **Version.** Carried by the FPort, no prefix: FPort 1 is v1 (the value
-`link_lora.cpp` sends on today), FPort 2 is v2. The payload is the header and
-records, nothing else.
+`link_lora.cpp` sends on today), and v2 gets a port of its own. Which port is
+open question Q6: FPort 2 was this note's first choice, but the separate DR0
+short-heartbeat proposal asks for it too. The payload is the header and
+records, nothing else. The platform has asked to route by FPort, never by
+payload length, and v2 depends on that.
 
 **Capacity.** US915, maximum application payload with no MAC commands riding
 along, from the LoRaWAN Regional Parameters. These match `GATEWAYS.md` (the
@@ -98,7 +102,7 @@ gateway allows DR0 to DR4) and `CONSERVATIVE_MAX_PAYLOAD = 11` in
 
 | DR | modulation | payload | v1, 12 B header | v2, 18 B header | v2 + CRC, 20 B | header budget before losing a record |
 | --- | --- | --- | --- | --- | --- | --- |
-| DR0 | SF10 BW125 | 11 B | 0, header does not fit: empty ADR probe | 0, same | 0, same | n/a |
+| DR0 | SF10 BW125 | 11 B | 0, header does not fit: never sent at, the DR1 floor raises it first | 0, same | 0, same | n/a |
 | DR1 | SF9 BW125 | 53 B | 1 (15 B spare) | 1 (9 B spare) | 1 (7 B spare) | 27 B |
 | DR2 | SF8 BW125 | 125 B | 4 (9 B spare) | 4 (3 B spare) | 4 (1 B spare) | **21 B** |
 | DR3 | SF7 BW125 | 242 B | 8 (22 B spare) | 8 (16 B spare) | 8 (14 B spare) | 34 B |
@@ -108,8 +112,12 @@ Per cycle, with the default 3 uplinks: 3 / 12 / 24 / 24 records at DR1 / DR2 /
 DR3 / DR4, the same in v1 and v2.
 
 **v2 costs no record at any data rate**, including the lowest. DR0 carries no
-record in v1 either. DR2 is the binding rate: a header above 21 bytes would
-lose a record there. With the 18-byte header, 3 bytes of that margin are left.
+record in v1 either, and since commit `80d6a84` nothing is sent there at all:
+every dispatch raises the rate to `APP_LINK_LORA_MIN_DATARATE` (default DR1)
+first. v2 keeps that floor unchanged; with an 18-byte header and one record,
+44 bytes, DR1 still fits. DR2 is the binding rate: a header above 21 bytes
+would lose a record there. With the 18-byte header, 3 bytes of that margin are
+left.
 
 Cost per fragment: 6 more bytes on the air.
 
@@ -200,8 +208,21 @@ Every build logs the selected version once at boot, for example
   asked (unit-tested, golden frame generated, never seen in the field yet), or
   the firmware gains a retry of the failed fragment with the same id. The first
   is smaller; the second changes the dispatch behaviour.
-- **Q4.** `concentrator_id` defaults to `0x00000001` on every unit. Derive it
-  from the SoC's factory id, the way the DevEUI already is, or keep it a
-  per-installation value someone must set?
+- **Q4.** `concentrator_id` is fixed per build config (`lora` 2, `wifi` 1),
+  so every unit built from one config shares it. Derive it from the SoC's
+  factory id, the way the DevEUI already is, or keep it a per-installation
+  value someone must set?
 - **Q5.** `BOOT_COUNT_UNSAVED`: keep the flag, or treat a failed save another
   way?
+- **Q6.** The LoRaWAN port for v2. The DR0 short heartbeat, a separate
+  proposal now waiting for a platform ADR, asks for FPort 2, and so did this
+  note. Options:
+  - (a) Heartbeat on FPort 2, v2 on FPort 3. Matches what the platform is
+    already reviewing. Recommended.
+  - (b) v2 on FPort 2, heartbeat on FPort 3. The platform's review would have
+    to change ports.
+  - (c) One port for both, told apart by length or a type byte. Rejected: the
+    platform asks to route by FPort, not by payload.
+
+  If the heartbeat is adopted, its `LOW_DATARATE` flag should take the same
+  bit in v2, `0x10`, so the two formats never give one bit two meanings.
