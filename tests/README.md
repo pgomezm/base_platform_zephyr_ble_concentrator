@@ -15,26 +15,33 @@ files is what lets both use it without one depending on the other.
 
 ## Receiving uplinks
 
-`utils/uplink_server.py` is the other end of the TCP and Wi-Fi variants. The
-concentrator connects outward to it — no inbound port has to be opened on the
-device's side of the network — and sends fragments, which this decodes and
-prints.
+`utils/uplink_server.py` is a **debugging tool** for the TCP and Wi-Fi variants.
+It is not where their uplinks normally go: on the bench, the concentrator sends
+to the data platform's gateway on **port 5000**. Use this only on request, to
+look at raw frames, for the duration of a test.
+
+It listens on **5099** by default. Never run it on 5000, which is the
+platform's port.
 
 ```sh
-python tests/utils/uplink_server.py                     # decoded values
+python tests/utils/uplink_server.py                     # decoded values, port 5099
 python tests/utils/uplink_server.py --format raw        # hex, nothing interpreted
 python tests/utils/uplink_server.py --format both       # hex and values
 python tests/utils/uplink_server.py --csv run.csv       # also append every record
-python tests/utils/uplink_server.py --port 5000 --once  # exit after one connection
+python tests/utils/uplink_server.py --once              # exit after one connection
 ```
 
-Point the device at whichever address this machine has on the concentrator's
-network, in a gitignored `prj_local.conf`:
+Sending a concentrator here means rebuilding it with
+`CONFIG_APP_LINK_WIFI_SERVER_PORT=5099` in the gitignored `prj_local.conf`,
+which **takes it off the platform**. Agree that with the bench owner first, and
+afterwards put the port back to 5000 and reflash:
 
-```
+```ini
 CONFIG_APP_LINK_WIFI_SERVER_ADDR="192.168.x.y"
-CONFIG_APP_LINK_WIFI_SERVER_PORT=5000
+CONFIG_APP_LINK_WIFI_SERVER_PORT=5099
 ```
+
+That is for debugging only; the bench value is 5000.
 
 `--format raw` exists because the two questions are different. Values answer
 "what did the sensor read"; raw answers "did the right bytes arrive", which is

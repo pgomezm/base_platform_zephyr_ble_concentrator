@@ -8,7 +8,11 @@ exercised by ``tests/pytest`` with no hardware attached.
     python tests/utils/uplink_server.py                     # decoded values
     python tests/utils/uplink_server.py --format raw        # hex, nothing interpreted
     python tests/utils/uplink_server.py --format both       # hex and values
-    python tests/utils/uplink_server.py --port 5000 --csv run.csv
+    python tests/utils/uplink_server.py --csv run.csv       # also a CSV
+
+A debugging tool, run only on request. It listens on 5099 by default, never on
+5000: on the bench, 5000 is the data platform's gateway, which is where the
+concentrator's uplinks really go. See docs/COMMANDS.md, "Uplink server".
 
 The concentrator is the client and this is the server, which is the way round
 ``hal::link`` works: the device opens the connection outward, so no inbound port
@@ -213,8 +217,12 @@ def main() -> int:
     )
     parser.add_argument("--host", default="0.0.0.0",
                         help="address to bind (default: every interface)")
-    parser.add_argument("--port", type=int, default=5000,
-                        help="TCP port to listen on (default: 5000)")
+    # Not 5000: on the bench that is the data platform's gateway, the
+    # concentrator's real receiver. A default that collided with it would let
+    # a bare run of this debugging tool fight the platform for the port.
+    parser.add_argument("--port", type=int, default=5099,
+                        help="TCP port to listen on (default: 5099; never 5000, "
+                             "which is the platform's gateway)")
     parser.add_argument("--format", choices=("values", "raw", "both"), default="values",
                         help="values decodes the records, raw prints the bytes "
                              "and interprets nothing (default: values)")
