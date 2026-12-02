@@ -236,7 +236,8 @@ struct __attribute__((packed)) EndpointRecord {
     int16_t  acc_z;
     uint16_t battery_mv;
     uint32_t endpoint_timestamp;
-};  // 25 bytes: 9 added by the concentrator, 16 relayed unchanged
+    uint8_t  status_flags;        // bit 0: a magnet arrived since the last measurement
+};  // 26 bytes: 9 added by the concentrator, 17 relayed unchanged
 ```
 
 **Open item closed.** An earlier version dropped pressure and the three accelerometer axes to save
@@ -245,12 +246,14 @@ not make those. Dropping the axes made the accelerometer unusable on the far end
 field the industrial application cares about most, so the record now carries the payload through
 whole.
 
-The cost is one number: at DR3 a fragment holds about 9 records instead of 15. Nothing is lost by
+The cost is one number: at DR3 a fragment holds 8 records instead of 17. That counts the 26-byte
+record as it is today, `status_flags` included. Nothing is lost by
 that, since unreported devices stay pending, and it is paid for by `APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH`
 going from 1 to 3 — about 1.2 s of airtime every 900 s, or 0.13%.
 
 Header: `concentrator_id`(4) + `sequence`(2) + `fragment_index`(1) + `fragment_count`(1) +
-`record_count`(1) + `dropped_adv_reports`(1) + `evicted_devices`(1) = 11 bytes (two bytes added
+`record_count`(1) + `dropped_adv_reports`(1) + `evicted_devices`(1) + `flags`(1) = 12 bytes, as
+`comms_protocol.hpp` asserts. `flags` carries `BOOT` and `HEARTBEAT`. (Two of those bytes were added
 for the overflow counters from §4.1 — small cost for making data loss observable, per the same
 principle the nRF54LM20 doc states directly: "asynchronous data loss is observable... so a test
 can invalidate its own result rather than publish a wrong one." Here it's an operator deciding
@@ -260,12 +263,12 @@ US915 max application payload by data rate (from memory of the LoRaWAN Regional 
 US902-928 table — **verify against the current spec / Zephyr's region table before relying on
 these**, and note US915 also has a dwell-time rule that can shrink DR0/DR1 further):
 
-| Data rate | Approx. max payload | Header (11B) leaves room for | Records/fragment |
+| Data rate | Approx. max payload | Header (12B) leaves room for | Records/fragment (26B) |
 | --- | --- | --- | --- |
-| DR0 (SF10/125kHz) | ~11 B | 0 B | 0 — too small for even one record at this DR |
-| DR1 (SF9/125kHz) | ~53 B | ~42 B | 2 |
-| DR2 (SF8/125kHz) | ~125 B | ~114 B | 7 |
-| DR3 (SF7/125kHz) | ~242 B | ~231 B | 15 |
+| DR0 (SF10/125kHz) | ~11 B | none: the header alone does not fit | 0 |
+| DR1 (SF9/125kHz) | ~53 B | ~41 B | 1 |
+| DR2 (SF8/125kHz) | ~125 B | ~113 B | 4 |
+| DR3 (SF7/125kHz) | ~242 B | ~230 B | 8 |
 
 If DR0 really can't carry even one record, `comms` needs a floor — either force a minimum data
 rate via ADR configuration, or explicitly treat "can't send anything at this DR" as a wait state
@@ -277,11 +280,19 @@ receives, so a device that declines to transmit at DR0 is never measured and is 
 stays at DR0 for ever, and it would do so with a perfect antenna. "The next cycle may negotiate a
 better rate" was wrong because negotiating requires transmitting.
 
-A cycle that cannot fit a header now sends an **empty frame**: no application payload, the one
-thing that fits in 11 bytes, and what LoRaWAN provides it for. A cycle that can fit the header but
-not a record sends the header alone with the `HEARTBEAT` flag. Both feed the negotiation, and both
-give the gateway an RSSI and SNR to report — which is also the only way to tell a bad antenna from
-a bad configuration, two faults that look identical from the device because both produce silence.
+The second answer was an **empty frame** at DR0. It broke the deadlock, but the platform received
+uplinks with no payload, and the first status after a boot waited behind them (six empty uplinks on
+the bench, 2026-12-02).
+
+**The current answer is a floor.** Every dispatch asks `hal::link` to make room for a header and
+one record (`ensure_capacity()`, 38 bytes). The LoRa backend raises the data rate to
+`APP_LINK_LORA_MIN_DATARATE`, default DR1, when the MAC's ceiling is short or the rate is below it,
+and logs each time. After a join it starts at `APP_LINK_LORA_INITIAL_DATARATE`, never below the
+floor. If no room can be made, the cycle sends nothing. No uplink leaves without its payload, and
+the uplinks at DR1 still give the network something to measure. The stack still answers the
+`LinkADRReq`; the node only leaves the rate it was given. The network server's own minimum of DR1
+is the complement, so it never asks for DR0. A cycle that can fit the header but not a record, now
+only when MAC traffic squeezes one packet, sends the header alone with the `HEARTBEAT` flag.
 
 **Also resolved: how many packets one cycle may send.** The table above answers how *big* a packet
 may be, which is not the same as how *many* may leave at once. `hal::link` answers that separately
@@ -289,7 +300,7 @@ through `get_max_uplinks_per_dispatch()` — 1 on LoRaWAN, unbounded on TCP — 
 smaller of "fragments needed" and "fragments allowed", resuming next cycle from where it stopped.
 
 The number that matters operationally is not the packet count but the resulting report interval:
-with 30 pending devices at DR3 (9 records/fragment at 25 bytes each) a pass needs 4 fragments and
+with 30 pending devices at DR3 (8 records/fragment at 26 bytes each) a pass needs 4 fragments and
 the allowance is 3, so the tail of the room waits for the next cycle. Shorten `APP_DISPATCH_PERIOD_S` or fix the
 link budget; raising `APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH` trades a duty-cycle problem for a
 latency one and should not be done without measuring the airtime.
@@ -533,8 +544,8 @@ operation.
 
 4. Security beyond LoRaWAN's own AppSKey, and anything at all on the TCP side.
 
-5. Confirm the US915 payload table in §5 against the actual spec, and decide the DR0 floor
-   behaviour.
+5. Confirm the US915 payload table in §5 against the actual spec. (The DR0 behaviour is decided:
+   a DR1 floor, §5.)
 
 6. Confirm the record field list (temperature/humidity/battery/RSSI only, pressure and accel
    dropped) is what is actually needed downstream.

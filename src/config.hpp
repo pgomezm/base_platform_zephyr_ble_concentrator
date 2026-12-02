@@ -158,9 +158,18 @@ constexpr uint8_t LINK_LORA_SUBBAND = CONFIG_APP_LINK_LORA_SUBBAND;
 
 /// US915 data rate a session starts at, before ADR moves it.
 ///
-/// Zero is the safe default. Raising it is a per-site decision that needs a
-/// measured link; see the Kconfig help.
+/// 1 by default, the lowest that carries a record. Never below
+/// LINK_LORA_MIN_DATARATE: the backend applies the higher of the two.
 constexpr uint8_t LINK_LORA_INITIAL_DATARATE = CONFIG_APP_LINK_LORA_INITIAL_DATARATE;
+
+/// Lowest US915 data rate an uplink is sent at.
+///
+/// When the network or ADR's own back-off takes the node below it, the next
+/// dispatch raises it back here before sending. See the Kconfig help.
+constexpr uint8_t LINK_LORA_MIN_DATARATE = CONFIG_APP_LINK_LORA_MIN_DATARATE;
+
+/// Bench test only: seconds after a join to force DR0, 0 for never.
+constexpr uint32_t LINK_LORA_TEST_FORCE_DR0_AFTER_S = CONFIG_APP_LINK_LORA_TEST_FORCE_DR0_AFTER_S;
 
 /// Number of LoRaWAN transmissions one dispatch cycle may make.
 ///

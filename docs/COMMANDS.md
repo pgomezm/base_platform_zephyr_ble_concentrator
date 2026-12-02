@@ -15,7 +15,8 @@ three parts, and "it does not work" usually means one of them is missing rather 
 | **uplink** | one message from the concentrator upstream, carrying the readings collected since the last one. Fragmented when it does not fit | on the wire |
 | **link** | the code that puts an uplink on the wire. One is compiled in per build | `hal/link/` |
 | **config** | which of the three builds: `lora`, `tcp` or `wifi`. Picks the link, the board and the Kconfig overlay together, and every tool takes it as `--config`. Not to be confused with Zephyr's `CONFIG_*` symbols | `BUILD_CONFIGS` in `run_build_tool.py` |
-| **uplink server** | the other end for the `tcp` and `wifi` configs. Listens, decodes and prints. Runs on the PC | `tests/utils/uplink_server.py` |
+| **platform** | the data platform's TCP gateway (`gateway-tcp`), the real receiver of the concentrator's IP uplinks. On the bench it runs in the platform's bench/dev Docker stack on the PC, at **port 5000** | the platform repository. Not this one |
+| **uplink server** | a **debugging tool**: listens, decodes and prints raw frames. Not the bench target. Run only on request, on a port other than 5000 | `tests/utils/uplink_server.py` |
 | **console** | the concentrator's own serial log. Says what the firmware thinks is happening | `tests/utils/console.py` |
 
 The chain, end to end:
@@ -23,14 +24,14 @@ The chain, end to end:
 ```
 endpoint  --BLE advert-->  concentrator  --uplink-->  upstream
  (sensor)                    (board)                   |
-                                                       +-- wifi / tcp : uplink_server.py on the PC
+                                                       +-- wifi / tcp : platform gateway-tcp, PC port 5000
                                                        +-- lora       : LoRaWAN gateway -> network
                                                                         server -> MQTT broker
 ```
 
-The `lora` config has no uplink server: its upstream is a LoRaWAN gateway, and the readings come
-out at an MQTT topic on the other side of the network server. `uplink_server.py` is only for the
-two IP links.
+The `lora` config has no IP receiver: its upstream is a LoRaWAN gateway, and the readings come out
+at an MQTT topic on the other side of the network server. `uplink_server.py` only understands the
+two IP links, and it is a debugging stand-in for the platform, not a part of the chain.
 
 ---
 
@@ -126,29 +127,48 @@ With **both boards plugged in at once** it refuses to guess: it lists them and a
 
 ## Uplink server
 
-The other end of the `tcp` and `wifi` configs. It listens on the PC, and the concentrator is the
-one that opens the connection outward — so no inbound port has to be forwarded, but the server does
-have to be up **before** the concentrator tries to connect. See the note under the Wi-Fi sequence.
+A **debugging tool**, used only on request. The bench concentrator's real receiver is the platform
+on port 5000 (see the table at the top). `uplink_server.py` is for looking at raw frames when the
+platform's own raw log is not enough.
+
+Rules, because getting them wrong takes a concentrator off the platform:
+
+- **Never run it on port 5000.** That port belongs to the platform's gateway. Do not stop, restart
+  or reconfigure a Docker container or WSL service to free it.
+- Run it on another port, and only with the agreement of whoever owns the bench, for the duration of
+  the test.
+- Pointing a concentrator at it means rebuilding with a different
+  `CONFIG_APP_LINK_WIFI_SERVER_PORT`, which **disconnects that concentrator from the platform**.
+  Agree that first, and set the port back to 5000 and reflash when the test ends.
 
 ```sh
-python tests\utils\uplink_server.py
+python tests\utils\uplink_server.py --port 5099 --format both
 ```
 
 | flag | values | default |
 | --- | --- | --- |
 | `--host` | address to bind | `0.0.0.0` |
-| `--port` | port to listen on | `5000` |
+| `--port` | port to listen on. Never 5000, the platform's port | `5099` |
 | `--format` | `values`, `raw`, `both` | `values` |
 | `--csv PATH` | also append every record to a CSV | none |
 | `--once` | serve one connection and exit | off |
 
 ```sh
-python tests\utils\uplink_server.py --format both
-python tests\utils\uplink_server.py --csv bench.csv
+python tests\utils\uplink_server.py --port 5099 --format both
+python tests\utils\uplink_server.py --port 5099 --csv bench.csv
 ```
 
 `--format raw` prints the bytes as they arrived, which is what to use when the decoding itself is
-in question. `values` is the decoded reading per device.
+in question. `values` is the decoded reading per device. `--format both` prints the two side by
+side: if the raw bytes arrive but the values are zero, the problem is the parsing, not the air.
+
+It keeps one connection at a time. When the board resets, its new connection replaces the old one
+straight away (`-- superseded by a new connection`): a reset sends nothing, so the old one was
+already dead. A board that goes away and does not come back is noticed by keepalive, in about 20 s.
+
+It refuses to start on a port that is already in use (`cannot bind ... WinError 10048`). On Windows,
+two listeners on one port used to be possible and split the connections silently. That error is a
+finding to report, not something to route around.
 
 ## Unit tests
 
@@ -185,10 +205,13 @@ past unobserved.
 1. At least one **endpoint** powered and advertising. Nothing arrives without one, and the
    concentrator will look healthy the whole time: it joins the network and dispatches an empty
    uplink every period.
-2. The **uplink server** on the PC, left running in its own window:
+2. The **platform** up, with its gateway listening on port 5000 of the bench PC. It runs from the
+   platform's own Docker stack. Nothing in this repository starts, stops or checks it.
+   `prj_local.conf` targets it:
 
-   ```sh
-   python tests\utils\uplink_server.py --format both
+   ```ini
+   CONFIG_APP_LINK_WIFI_SERVER_ADDR="192.168.1.139"
+   CONFIG_APP_LINK_WIFI_SERVER_PORT=5000
    ```
 
 3. The **concentrator** built, flashed and then **reset**:
@@ -198,20 +221,21 @@ past unobserved.
    python build_flash_tools\run_flash_tool.py --config wifi
    ```
 
-The order matters, and step 3 is where it bites. If the server is not listening when the
-concentrator comes up, the connect fails, and the state machine retries five times and stops in
-`HARD_ERROR` — terminal, both LEDs blinking, nothing gets it out except a reset. Starting the
-server afterwards does not revive it.
+The order matters less than it did, because a missed connection no longer strands the board. If
+the association is refused or nothing is listening on 5000 when the concentrator comes up, the join
+fails and the state machine sits in `SOFT_ERROR`. It retries after 30 s and doubles the wait each
+time, up to 15 min. A wait that has grown long is cut short by pressing reset.
 
-The console in a fourth window if you want to watch the association and the dispatches:
+An access point commonly refuses the association for a minute or so after a quick reset, because
+it is still holding the previous one. `association refused, status -1` followed by a scan that
+finds the network at a good signal is that, not a wrong password: the retry gets through.
+
+The console in a third window, to watch the association and the dispatches. Whether the frames
+arrive is checked on the platform side (its dashboard, packet report or raw log):
 
 ```sh
 python tests\utils\console.py
 ```
-
-`--format both` prints the decoded values and the bytes they came from side by side. That is the
-one to use the first time an endpoint is tried: if the raw arrives but the values are zero, the
-problem is this side's parsing, not the air.
 
 **Before committing:**
 
@@ -393,16 +417,17 @@ ports and the console is on the lowest-numbered one, which the tool already know
 **Stepping jumps backwards, locals show `<optimized out>`** — a release build. Rebuild with
 `--debug`.
 
-**`connect to <address>:5000 failed (116)`** — 116 is `ETIMEDOUT`. Nobody is listening. Either the
-uplink server is not running, or the address compiled into the build is not the PC's current one
-(`ipconfig`), or Windows Firewall blocked Python's first attempt to open the port and never asked
-again. Give the PC a fixed address on the router; a DHCP lease that moves breaks this every few
-weeks.
+**`connect to <address>:5000 failed (116)`** — 116 is `ETIMEDOUT`. Nothing answered on that port.
+On the bench that means the platform's gateway is not up or not reachable from the LAN, or the
+address compiled into the build is not the PC's current one (`ipconfig`). Report it to whoever runs
+the platform. **Do not move the concentrator to another port and do not touch the platform's
+containers** to make it connect: either one takes the device off the platform. Give the PC a fixed
+address on the router; a DHCP lease that moves breaks this every few weeks.
 
 **Both LEDs blinking together** — `HARD_ERROR`. The device gave up and is waiting to be looked at,
 by design: it does not reboot itself, because rebooting erases what caused the fault. The console
 says which fault. Reset once the cause is fixed.
 
-**The uplink server prints nothing, but the console says the concentrator is dispatching** — the
-concentrator is up and the link works; there is just no endpoint in range, or its advertisement is
+**The platform shows the concentrator but no readings, while the console says it is dispatching** —
+the concentrator is up and the link works; there is just no endpoint in range, or its advertisement is
 not being recognised. Check the company id and the manufacturer data on both sides.

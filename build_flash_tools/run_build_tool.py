@@ -50,11 +50,16 @@ VERSION_FILE = PROJECT_ROOT / "src" / "version.h"
 #: The Wi-Fi build needs no transport flag: its board conf sets
 #: CONFIG_APP_LINK_WIFI, because that board has neither an SX127x nor a wired
 #: interface and building it any other way is a mistake rather than a choice.
+#:
+#: The concentrator id is fixed per config, because the platform tells the
+#: bench devices apart by it: the ESP32-S3 (wifi) is 1, the nRF52840 LoRa node
+#: is 2. Given on the command line, it wins over prj_local.conf, so a local
+#: overlay cannot make one device report as the other.
 BUILD_CONFIGS = {
     "lora": {
         "board": "nrf52840dk/nrf52840",
         "snippet": None,
-        "cmake_args": ["-DBOARD_FLASH_RUNNER=jlink"],
+        "cmake_args": ["-DCONFIG_APP_CONCENTRATOR_ID=2", "-DBOARD_FLASH_RUNNER=jlink"],
         "artefact": "zephyr.hex",
     },
     "tcp": {
@@ -68,7 +73,7 @@ BUILD_CONFIGS = {
     "wifi": {
         "board": "esp32s3_devkitc/esp32s3/procpu",
         "snippet": None,
-        "cmake_args": [],
+        "cmake_args": ["-DCONFIG_APP_CONCENTRATOR_ID=1"],
         "artefact": "zephyr.bin",
         # Espressif's build step shells out to this. It lives in the workspace
         # virtualenv, so a console that never activated it fails here.

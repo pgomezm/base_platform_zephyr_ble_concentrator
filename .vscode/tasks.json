@@ -80,7 +80,7 @@
         {
             "label": "uplink server",
             "type": "shell",
-            "command": "${config:concentrator.python} tests/utils/uplink_server.py --format both",
+            "command": "${config:concentrator.python} tests/utils/uplink_server.py --port 5099 --format both",
             "problemMatcher": []
         },
         {

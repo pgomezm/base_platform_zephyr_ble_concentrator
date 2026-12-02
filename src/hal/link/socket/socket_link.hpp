@@ -78,11 +78,28 @@ public:
 protected:
     /// Bring the network up to the point where it has an IPv4 address.
     ///
-    /// Called once, from initialize(). Everything the two backends do
-    /// differently happens inside this call and nowhere else.
+    /// Called from connect(), the first time and again whenever
+    /// network_still_up() says the network was lost. Everything the two
+    /// backends do differently happens inside this call and nowhere else.
+    ///
+    /// Not from initialize(): a failure here is usually temporary, and only a
+    /// failed connect() gets retried. See SocketLink::initialize().
     ///
     /// @return LinkError indicating success or failure
     virtual LinkError bring_up_network() = 0;
+
+    /// Whether the network brought up by bring_up_network() is still there.
+    ///
+    /// Asked by connect() before reusing it. The default is true, which suits a
+    /// wired interface; the Wi-Fi backend answers whether it is still
+    /// associated, so a dropped association is redone rather than leaving
+    /// every TCP connect to time out against a link layer that is gone.
+    ///
+    /// @return false if bring_up_network() has to run again
+    virtual bool network_still_up() const
+    {
+        return true;
+    }
 
     /// Configure an interface with a static IPv4 address.
     ///
@@ -115,6 +132,10 @@ private:
 
     /// Whether the socket is connected.
     bool m_is_connected;
+
+    /// Whether bring_up_network() has succeeded and nothing since says the
+    /// network was lost.
+    bool m_network_up;
 
     /// The registered downlink callback, or nullptr.
     ///

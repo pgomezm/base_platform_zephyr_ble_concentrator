@@ -144,11 +144,26 @@ public:
     /// negotiated data rate and nothing else.
     ///
     /// **This is the number that says whether the link is usable at all.** If
-    /// it cannot hold a header, no amount of waiting helps and svc::comms falls
-    /// back to an empty frame so the network can raise the rate.
+    /// it cannot hold a header even after ensure_capacity(), svc::comms skips
+    /// the cycle. It never sends a frame without its payload.
     ///
     /// @return The ceiling in bytes, or 0 if not connected
     virtual uint8_t get_max_payload_size() const = 0;
+
+    /// Raise the ceiling to at least `needed` bytes, if this transport can
+    ///
+    /// Called by svc::comms at the start of every dispatch, with the smallest
+    /// uplink worth sending: a header and one record. On LoRaWAN the ceiling
+    /// follows the data rate, and the network can lower it to where not even a
+    /// header fits (US915 DR0, 11 bytes); the LoRa backend then raises the data
+    /// rate to its configured floor. A transport whose ceiling does not move
+    /// has nothing to do, which is the default.
+    ///
+    /// @param needed The smallest payload the caller has to be able to send
+    virtual void ensure_capacity(uint8_t needed)
+    {
+        (void)needed;
+    }
 
     /// Application payload the **next** transmission can actually carry
     ///
@@ -160,9 +175,8 @@ public:
     /// **This is the number that sizes a fragment.** Confusing it with the
     /// ceiling is a real bug and it was made once: a data rate that had just
     /// been raised still read as 11 bytes for one cycle, which looked like an
-    /// unusable link and triggered a probe that was not needed. A squeeze on
-    /// one packet is temporary and costs a cycle; an unusable data rate is
-    /// permanent until something transmits.
+    /// unusable link. A squeeze on one packet is temporary and costs a cycle;
+    /// a data rate too low for a header needs ensure_capacity().
     ///
     /// @return What fits in the next packet, in bytes, or 0 if not connected
     virtual uint8_t get_available_payload_size() const = 0;
