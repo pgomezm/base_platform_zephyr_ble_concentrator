@@ -212,8 +212,9 @@ void on_wifi_event(struct net_mgmt_event_callback* p_callback,
         }
         else
         {
-            // Reported, not acted on. Rebuilding the link is connect()'s job,
-            // which the state machine's error path already drives, and a
+            // Reported, not acted on. Rebuilding the link is connect()'s job:
+            // network_still_up() now reads false, so the next connect() - which
+            // the state machine's error path drives - associates again. A
             // transport that reconnects behind everyone's back is exactly what
             // link.md forbids.
             LOG_WARNING("disassociated from the access point");
@@ -287,6 +288,13 @@ protected:
 #endif
 
         return LinkError::NO_ERROR;
+    }
+
+    bool network_still_up() const override
+    {
+        // Cleared by the net_mgmt handler on a disassociation, so the next
+        // connect() associates again instead of timing out over a dead link.
+        return s_associated;
     }
 
 private:

@@ -119,6 +119,13 @@ connect, the same partial-write loop, the same close-on-failure policy — so it
 lives once in `socket/socket_link.cpp` as an abstract `SocketLink`, and each
 backend implements only `bring_up_network()`.
 
+`bring_up_network()` runs from `connect()`, not from `initialize()`. Association
+and DHCP fail for reasons that go away on their own, and only a failed
+`connect()` is retried: the state machine treats a failed `initialize()` as
+terminal. `connect()` runs it the first time, and again whenever the backend's
+`network_still_up()` says the link layer was lost. On Wi-Fi that is a
+disassociation; on the wired backend it never happens.
+
 That is the argument this whole module is built on, applied one level down.
 `hal::link` exists so the two products are not two repositories; `SocketLink`
 exists so the two socket transports are not two copies of 150 lines that

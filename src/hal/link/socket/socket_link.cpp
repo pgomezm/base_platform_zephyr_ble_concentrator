@@ -29,22 +29,21 @@ constexpr uint32_t ADDRESS_POLL_MS = 250U;
 } // namespace
 
 SocketLink::SocketLink(const SocketConfig& config)
-    : m_config(config), m_socket(-1), m_is_connected(false), m_downlink_callback(nullptr)
+    : m_config(config),
+      m_socket(-1),
+      m_is_connected(false),
+      m_network_up(false),
+      m_downlink_callback(nullptr)
 {}
 
 LinkError SocketLink::initialize()
 {
-    const LinkError result = bring_up_network();
-
-    if (result != LinkError::NO_ERROR)
-    {
-        return result;
-    }
-
-    LOG_INFO("network ready, uplink server %s:%u",
-             m_config.p_server_address,
-             static_cast<unsigned>(m_config.server_port));
-
+    // Nothing that touches the network. Bringing it up can fail for reasons
+    // that go away on their own - an access point still holding the previous
+    // association after a quick reset refuses the next one for a while - and a
+    // failure here is a service that failed to initialize, which the state
+    // machine treats as terminal. In connect() the same failure is a join that
+    // failed, which it retries with a backoff. See ILink::initialize().
     return LinkError::NO_ERROR;
 }
 
@@ -53,6 +52,28 @@ LinkError SocketLink::connect()
     if (m_is_connected)
     {
         return LinkError::NO_ERROR;
+    }
+
+    if (m_network_up && !network_still_up())
+    {
+        LOG_WARNING("the network went down; bringing it up again");
+        m_network_up = false;
+    }
+
+    if (!m_network_up)
+    {
+        const LinkError result = bring_up_network();
+
+        if (result != LinkError::NO_ERROR)
+        {
+            return result;
+        }
+
+        m_network_up = true;
+
+        LOG_INFO("network ready, uplink server %s:%u",
+                 m_config.p_server_address,
+                 static_cast<unsigned>(m_config.server_port));
     }
 
     close_socket();
