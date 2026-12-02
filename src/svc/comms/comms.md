@@ -72,15 +72,15 @@ has enough to raise the rate.
 There is a second case between the two: the header fits but a record does not. That cycle sends the
 header alone, flagged `HEARTBEAT`, which carries the counters and feeds the same negotiation.
 
-**One device is not a special case.** With a 12 byte header and 25 byte records, a single endpoint
-needs 37 bytes, which DR1 already provides:
+**One device is not a special case.** With a 12 byte header and 26 byte records, a single endpoint
+needs 38 bytes, which DR1 already provides:
 
 | data rate | payload | records |
 | --- | --- | --- |
 | DR0 | ~11 B | 0 — empty probe only |
 | DR1 | ~53 B | 1 |
 | DR2 | ~125 B | 4 |
-| DR3 | ~242 B | 9 |
+| DR3 | ~242 B | 8 |
 
 DR0 is not "too small for a busy room", it is too small for anyone. Everything from DR1 up works,
 which is why getting off DR0 is the whole problem.
@@ -104,10 +104,10 @@ A record is acknowledged only once the fragment carrying it was accepted by the 
 whatever did not go out is still pending in the table and the next `snapshot()` leads with it. That
 is exact rather than approximate, which is why the rotation cursor an earlier version used is gone.
 
-The practical consequence is worth stating plainly. At DR3 a 25 byte record gives about 9 records
-per fragment, and the LoRa allowance is 3 fragments per cycle, so **one cycle reports about 27
-devices**. A room of 20 goes out in a single pass; a room of 50 takes two cycles, and a given
-device is then reported every 30 minutes rather than every 15. Shorten the period or fix the link
+The practical consequence is worth stating plainly. At DR3 a 26 byte record gives 8 records per
+fragment, and the LoRa allowance is 3 fragments per cycle, so **one cycle reports about 24
+devices**. A room of 20 goes out in a single pass; a room of 50 takes three cycles, and a given
+device is then reported every 45 minutes rather than every 15. Shorten the period or fix the link
 budget before raising the allowance, and if you raise it, measure the airtime at the data rate the
 network actually negotiated — the arithmetic that makes 3 comfortable at DR3 is not the same one
 at DR0.

@@ -236,7 +236,8 @@ struct __attribute__((packed)) EndpointRecord {
     int16_t  acc_z;
     uint16_t battery_mv;
     uint32_t endpoint_timestamp;
-};  // 25 bytes: 9 added by the concentrator, 16 relayed unchanged
+    uint8_t  status_flags;        // bit 0: a magnet arrived since the last measurement
+};  // 26 bytes: 9 added by the concentrator, 17 relayed unchanged
 ```
 
 **Open item closed.** An earlier version dropped pressure and the three accelerometer axes to save
@@ -245,12 +246,14 @@ not make those. Dropping the axes made the accelerometer unusable on the far end
 field the industrial application cares about most, so the record now carries the payload through
 whole.
 
-The cost is one number: at DR3 a fragment holds about 9 records instead of 15. Nothing is lost by
+The cost is one number: at DR3 a fragment holds 8 records instead of 17. That counts the 26-byte
+record as it is today, `status_flags` included. Nothing is lost by
 that, since unreported devices stay pending, and it is paid for by `APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH`
 going from 1 to 3 — about 1.2 s of airtime every 900 s, or 0.13%.
 
 Header: `concentrator_id`(4) + `sequence`(2) + `fragment_index`(1) + `fragment_count`(1) +
-`record_count`(1) + `dropped_adv_reports`(1) + `evicted_devices`(1) = 11 bytes (two bytes added
+`record_count`(1) + `dropped_adv_reports`(1) + `evicted_devices`(1) + `flags`(1) = 12 bytes, as
+`comms_protocol.hpp` asserts. `flags` carries `BOOT` and `HEARTBEAT`. (Two of those bytes were added
 for the overflow counters from §4.1 — small cost for making data loss observable, per the same
 principle the nRF54LM20 doc states directly: "asynchronous data loss is observable... so a test
 can invalidate its own result rather than publish a wrong one." Here it's an operator deciding
@@ -260,12 +263,12 @@ US915 max application payload by data rate (from memory of the LoRaWAN Regional 
 US902-928 table — **verify against the current spec / Zephyr's region table before relying on
 these**, and note US915 also has a dwell-time rule that can shrink DR0/DR1 further):
 
-| Data rate | Approx. max payload | Header (11B) leaves room for | Records/fragment |
+| Data rate | Approx. max payload | Header (12B) leaves room for | Records/fragment (26B) |
 | --- | --- | --- | --- |
-| DR0 (SF10/125kHz) | ~11 B | 0 B | 0 — too small for even one record at this DR |
-| DR1 (SF9/125kHz) | ~53 B | ~42 B | 2 |
-| DR2 (SF8/125kHz) | ~125 B | ~114 B | 7 |
-| DR3 (SF7/125kHz) | ~242 B | ~231 B | 15 |
+| DR0 (SF10/125kHz) | ~11 B | none: the header alone does not fit | 0 |
+| DR1 (SF9/125kHz) | ~53 B | ~41 B | 1 |
+| DR2 (SF8/125kHz) | ~125 B | ~113 B | 4 |
+| DR3 (SF7/125kHz) | ~242 B | ~230 B | 8 |
 
 If DR0 really can't carry even one record, `comms` needs a floor — either force a minimum data
 rate via ADR configuration, or explicitly treat "can't send anything at this DR" as a wait state
@@ -289,7 +292,7 @@ through `get_max_uplinks_per_dispatch()` — 1 on LoRaWAN, unbounded on TCP — 
 smaller of "fragments needed" and "fragments allowed", resuming next cycle from where it stopped.
 
 The number that matters operationally is not the packet count but the resulting report interval:
-with 30 pending devices at DR3 (9 records/fragment at 25 bytes each) a pass needs 4 fragments and
+with 30 pending devices at DR3 (8 records/fragment at 26 bytes each) a pass needs 4 fragments and
 the allowance is 3, so the tail of the room waits for the next cycle. Shorten `APP_DISPATCH_PERIOD_S` or fix the
 link budget; raising `APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH` trades a duty-cycle problem for a
 latency one and should not be done without measuring the airtime.

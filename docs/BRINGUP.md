@@ -176,12 +176,12 @@ application payload. `UplinkHeader` is 12 bytes, so nothing fits and
 It waits for the next cycle rather than fragmenting into packets the radio would
 refuse. The fix is the antenna, not the firmware.
 
-| DR | payload | records per fragment |
+| DR | payload | records per fragment (12 B header, 26 B records) |
 | --- | --- | --- |
 | DR0 | 11 B | 0 — the header alone does not fit |
-| DR1 | 53 B | 3 |
-| DR2 | 125 B | 8 |
-| DR3 | 242 B | 17 |
+| DR1 | 53 B | 1 |
+| DR2 | 125 B | 4 |
+| DR3 | 242 B | 8 |
 
 So a link good enough to join is not necessarily good enough to report. Confirm
 the data rate settles above DR0 before calling a unit commissioned.

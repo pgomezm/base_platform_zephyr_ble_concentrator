@@ -145,8 +145,8 @@ config APP_LINK_LORA_MAX_UPLINKS_PER_DISPATCH
 
 	  Three, with the 900 s period above, is roughly 1.2 s of airtime
 	  every 15 minutes at DR3 - about 0.13%, which no regional rule or
-	  fair-use policy objects to. It reports about 27 devices per cycle at
-	  25 bytes a record, so a room of 20 goes out in one pass.
+	  fair-use policy objects to. It reports about 24 devices per cycle at
+	  26 bytes a record (8 a fragment), so a room of 20 goes out in one pass.
 
 	  Raising it further is not obviously wrong, but measure the airtime
 	  first: at DR0 a single packet holds the channel for roughly a
