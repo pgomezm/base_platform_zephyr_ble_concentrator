@@ -237,21 +237,24 @@ menu "Per-installation values"
 # reads each group under its own #if, and the linker never sees the rest.
 
 config APP_LINK_LORA_INITIAL_DATARATE
-	int "US915 data rate to start at after joining, 0 to 4"
-	default 0
-	range 0 4
+	int "US915 data rate to start at after joining, 1 to 4"
+	default 1
+	range 1 4
 	help
 	  A LoRaWAN session begins at whatever data rate this says, and ADR
-	  moves it from there. It is here because ADR restarts from scratch on
-	  every reboot: at DR0 the payload is 11 bytes against a 12 byte
-	  header, so the first cycles after a restart carry no data at all
-	  while the network works out how fast this node can talk. At a 900 s
-	  dispatch period that is roughly 45 minutes of empty frames after
-	  every power cut.
+	  moves it from there. It is set once the join has succeeded, because
+	  US915 overwrites the data rate during the join and Zephyr only puts
+	  the requested one back when ADR is off.
 
-	  0 is the safe default and the one to ship with when the site is
-	  unknown: the lowest rate is the one most likely to be heard, and
-	  ADR climbs from there.
+	  DR0 is not allowed. Its payload is 11 bytes against a 12 byte
+	  header, so a node starting there sends frames with no payload until
+	  the network raises it, and the first status after a reboot, the one
+	  flagged BOOT, waits behind them. On the bench that was six empty
+	  uplinks after every power-up.
+
+	  1 is the default and the one to ship with when the site is unknown:
+	  the lowest rate that carries a record (53 bytes: the header and one
+	  26 byte record), so the first uplink after a join carries data.
 
 	  Raise it per installation once the link is measured. Read the uplink
 	  RSSI and SNR off the gateway (docs/BRINGUP.md): a node sitting at

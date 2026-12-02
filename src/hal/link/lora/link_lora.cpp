@@ -191,6 +191,22 @@ struct lorawan_downlink_cb s_downlink_registration = {
     .node = {},
 };
 
+/// The data rate the MAC is on, as Zephyr last reported it. Read for the
+/// per-uplink log line only; nothing decides on it.
+///
+/// Atomic because Zephyr reports changes from the LoRaWAN stack's thread and
+/// send() reads it from the comms thread.
+atomic_t s_current_datarate = ATOMIC_INIT(0);
+
+/// Zephyr's data-rate-changed callback. Runs in the LoRaWAN stack's thread, on
+/// the join and whenever ADR moves the rate. C linkage for the same reason as
+/// downlink_callback().
+extern "C" void datarate_changed_callback(enum lorawan_datarate datarate)
+{
+    (void)atomic_set(&s_current_datarate, static_cast<atomic_val_t>(datarate));
+    LOG_INFO("data rate now DR%u", static_cast<unsigned>(datarate));
+}
+
 class LoraLink : public ILink
 {
 public:
@@ -212,6 +228,8 @@ public:
             LOG_ERROR("lorawan_start failed (%d)", result);
             return LinkError::CONFIG_ERROR;
         }
+
+        lorawan_register_dr_changed_callback(datarate_changed_callback);
 
         LOG_INFO("LoRa radio ready");
 
@@ -257,36 +275,9 @@ public:
 
         (void)lorawan_set_class(LORAWAN_CLASS_A);
 
-        // Where ADR starts from, not where it stays: the network overrides this
-        // with LinkADRReq as soon as it has uplinks to judge by.
-        //
-        // It matters because ADR begins again from scratch after every reboot.
-        // At DR0 the payload is 11 bytes against a 12 byte header, so a
-        // restarted node sends nothing but empty frames until the network has
-        // raised it - about 45 minutes at a 900 s dispatch period. Starting
-        // higher on a link that has been measured skips all of that.
-        //
-        // The order below is not stylistic. Zephyr's lorawan_set_datarate()
-        // opens with "bail out if using ADR" and returns -EINVAL, so the rate
-        // has to be set while ADR is off. Disabling first rather than assuming
-        // it is off matters on a retry: the flag survives a failed connect(),
-        // and the second attempt would silently keep the region default.
-        lorawan_enable_adr(false);
-
-        if (lorawan_set_datarate(
-                static_cast<enum lorawan_datarate>(config::LINK_LORA_INITIAL_DATARATE))
-            != 0)
-        {
-            // Not fatal. The session starts wherever the region default puts
-            // it, which is what happened before this existed.
-            LOG_WARNING(
-                "could not set the initial data rate to DR%u; starting at the region default",
-                static_cast<unsigned>(config::LINK_LORA_INITIAL_DATARATE));
-        }
-
         // The concentrator is mounted and does not move, which is the condition
-        // Zephyr names for ADR being appropriate rather than harmful. Enabled
-        // after the rate above, never before it.
+        // Zephyr names for ADR being appropriate rather than harmful. The data
+        // rate ADR starts from is set after the join, below.
         lorawan_enable_adr(true);
 
         struct lorawan_join_config config = {};
@@ -302,9 +293,8 @@ public:
         // replay. Passing 0 here lets the stack use the stored value.
         config.otaa.dev_nonce = 0U;
 
-        LOG_INFO("joining: sub-band %u, DR%u, DevEUI %02x%02x%02x%02x%02x%02x%02x%02x",
+        LOG_INFO("joining: sub-band %u, DevEUI %02x%02x%02x%02x%02x%02x%02x%02x",
                  static_cast<unsigned>(config::LINK_LORA_SUBBAND),
-                 static_cast<unsigned>(config::LINK_LORA_INITIAL_DATARATE),
                  dev_eui[0],
                  dev_eui[1],
                  dev_eui[2],
@@ -327,6 +317,8 @@ public:
 
         m_is_joined = true;
         LOG_INFO("joined");
+
+        apply_initial_datarate();
 
         return LinkError::NO_ERROR;
     }
@@ -358,6 +350,18 @@ public:
                       get_available_payload_size());
             return LinkError::PAYLOAD_TOO_LARGE;
         }
+
+        // One line per uplink, so the data rate and the size of every frame can
+        // be read off the console and matched to the network server's FCnt.
+        uint8_t next_size = 0U;
+        uint8_t rate_ceiling = 0U;
+        lorawan_get_payload_sizes(&next_size, &rate_ceiling);
+
+        LOG_INFO("uplink: DR%u, %u byte payload, %u free of %u",
+                 static_cast<unsigned>(atomic_get(&s_current_datarate)),
+                 static_cast<unsigned>(length),
+                 static_cast<unsigned>(next_size),
+                 static_cast<unsigned>(rate_ceiling));
 
         const int result = lorawan_send(1U,
                                         const_cast<uint8_t*>(p_data),
@@ -430,6 +434,43 @@ public:
     }
 
 private:
+    /// Put the MAC on the configured starting data rate, after a join.
+    ///
+    /// Where ADR starts from, not where it stays: the network moves it with
+    /// LinkADRReq once it has uplinks to judge by. It has to happen after the
+    /// join because US915 overwrites the data rate during the join, and Zephyr
+    /// only restores the requested one when ADR is off. Set before the join,
+    /// as an earlier version did, it was lost, and the node came up at DR0:
+    /// 11 bytes against a 12 byte header, so frames with no payload until the
+    /// network raised it.
+    ///
+    /// The order is not stylistic: lorawan_set_datarate() refuses with -EINVAL
+    /// while ADR is on.
+    static void apply_initial_datarate()
+    {
+        lorawan_enable_adr(false);
+
+        const auto datarate =
+            static_cast<enum lorawan_datarate>(config::LINK_LORA_INITIAL_DATARATE);
+
+        if (lorawan_set_datarate(datarate) == 0)
+        {
+            // lorawan_set_datarate() does not report through the callback.
+            (void)atomic_set(&s_current_datarate, static_cast<atomic_val_t>(datarate));
+            LOG_INFO("starting at DR%u", static_cast<unsigned>(datarate));
+        }
+        else
+        {
+            // Not fatal: the session stays where the join left it, and ADR
+            // takes it from there.
+            LOG_WARNING("could not set the starting data rate to DR%u; staying at DR%u",
+                        static_cast<unsigned>(datarate),
+                        static_cast<unsigned>(atomic_get(&s_current_datarate)));
+        }
+
+        lorawan_enable_adr(true);
+    }
+
     /// Fill the DevEUI, either from the SoC or from Kconfig.
     ///
     /// @param p_dev_eui where the eight bytes are written
